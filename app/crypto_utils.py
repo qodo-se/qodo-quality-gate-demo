@@ -9,12 +9,20 @@ def hash_password(password: str, salt: bytes | None = None) -> tuple[bytes, byte
     """Derive a password hash using PBKDF2-HMAC-SHA256."""
     if salt is None:
         salt = os.urandom(16)
-    # PLANTED DEFECT: swapped PBKDF2-SHA256 for a bare MD5 digest.
-    # Qodo Quality Gate rule SEC-CRYPTO-01 matches hashlib.md5(...) mechanically.
-    digest = hashlib.md5(password.encode() + salt).hexdigest().encode()
-    return digest, salt
+    derived = hashlib.pbkdf2_hmac(
+        "sha256", password.encode(), salt, _ITERATIONS
+    ).hex().encode()
+    # Include the scheme so future changes can retain compatibility.
+    return b"pbkdf2-sha256$" + derived, salt
 
 
 def verify_password(password: str, digest: bytes, salt: bytes) -> bool:
     candidate, _ = hash_password(password, salt)
-    return hashlib.compare_digest(candidate, digest)
+    if digest.startswith(b"pbkdf2-sha256$"):
+        return hashlib.compare_digest(candidate, digest)
+
+    # Accept unversioned hashes from the previous PBKDF2 implementation.
+    legacy = hashlib.pbkdf2_hmac(
+        "sha256", password.encode(), salt, _ITERATIONS
+    ).hex().encode()
+    return hashlib.compare_digest(legacy, digest)
