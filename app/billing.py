@@ -10,8 +10,8 @@ def get_invoice(session_user_id: str, invoice_id: str, store) -> dict:
     invoice = store.fetch_invoice(invoice_id)
     if invoice is None:
         return {}
-    # Ownership comparison removed: any authenticated caller can now read any
-    # invoice by id (IDOR, CWE-639). session_user_id is left unused.
+    if invoice["account_id"] != session_user_id:
+        raise NotAuthorized("caller does not own this invoice")
     return invoice
 
 
