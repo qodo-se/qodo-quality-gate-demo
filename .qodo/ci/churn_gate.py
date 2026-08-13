@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""churn_gate.py — advisory PR check: does this diff land in code that has
+already been rewritten several times?
+
+Rationale: review capacity, not code generation, is the bottleneck. A 400-line
+PR is not uniformly risky — the lines that have been rewritten three times
+already are where the defects and the re-reviews cluster. This check tells the
+reviewer where to spend their attention first.
+
+It computes a per-line "rewrite depth" over history up to the merge base
+(churn_map.py), then intersects the PR's diff with the regions at or above the
+threshold. Advisory by default: it annotates and writes a job summary, and only
+fails the build with --fail-at.
+
+  churn_gate.py --base origin/main --head HEAD --min-depth 3
+  churn_gate.py --base origin/main --head HEAD --min-depth 3 --fail-at 5
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import churn_map as cm  # noqa: E402
+
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def diff_ranges(repo: str, base: str, head: str) -> dict[str, list[tuple]]:
+    """file -> [(base_start, base_end, head_start)] for every hunk in the PR.
+
+    Base-side coordinates are what the churn map is indexed by; the head-side
+    start is carried along so annotations land on the right line in the PR.
+    """
+    out = subprocess.run(
+        ["git", "-C", repo, "diff", "--unified=0", "--no-color", "-M",
+         f"{base}...{head}"],
+        capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.exit(f"git diff failed: {out.stderr.strip()}")
+
+    ranges: dict[str, list[tuple]] = {}
+    cur = None
+    for line in out.stdout.splitlines():
+        if line.startswith("+++ "):
+            p = line[4:]
+            cur = None if p == "/dev/null" else p[2:] if p.startswith("b/") else p
+            if cur and cm.skip(cur):
+                cur = None
+            continue
+        if not line.startswith("@@") or cur is None:
+            continue
+        m = HUNK.match(line)
+        if not m:
+            continue
+        b_start = int(m.group(1))
+        b_len = 1 if m.group(2) is None else int(m.group(2))
+        h_start = int(m.group(3))
+        # pure insertion (b_len == 0) sits between two base lines; probe the seam
+        b_end = b_start + b_len - 1 if b_len else b_start
+        ranges.setdefault(cur, []).append((max(1, b_start), max(1, b_end), h_start))
+    return ranges
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo", default=".")
+    ap.add_argument("--base", default="origin/main")
+    ap.add_argument("--head", default="HEAD")
+    ap.add_argument("--min-depth", type=int, default=3)
+    ap.add_argument("--fail-at", type=int, default=0,
+                    help="exit 1 if any touched region is at or above this depth")
+    ap.add_argument("--since", default=None)
+    ap.add_argument("--unit", choices=["commit", "pr"], default="commit")
+    ap.add_argument("--json", dest="json_out", default=None)
+    a = ap.parse_args()
+
+    repo = os.path.abspath(a.repo)
+    mb = subprocess.run(["git", "-C", repo, "merge-base", a.base, a.head],
+                        capture_output=True, text=True)
+    base_sha = mb.stdout.strip() or a.base
+
+    files, meta = cm.walk(repo, a.since, [], a.unit, 1500, rev=base_sha)
+    touched = diff_ranges(repo, base_sha, a.head)
+
+    hits = []
+    for f, hunks in touched.items():
+        rows = files.get(f)
+        if not rows:
+            continue  # new file: nothing has been rewritten yet
+        hot = cm.regions(rows, a.min_depth)
+        for b_start, b_end, h_start in hunks:
+            for r_start, r_end, depth, units in hot:
+                if b_start <= r_end and r_start <= b_end:
+                    hits.append({
+                        "file": f, "line": h_start, "depth": depth,
+                        "base_region": f"{r_start}-{r_end}",
+                        "units": sorted(units),
+                        "authors": sorted(meta[f]["authors"]),
+                    })
+    # keep the deepest hit per (file, line)
+    dedup: dict[tuple, dict] = {}
+    for h in hits:
+        k = (h["file"], h["line"])
+        if h["depth"] > dedup.get(k, {}).get("depth", -1):
+            dedup[k] = h
+    hits = sorted(dedup.values(), key=lambda h: -h["depth"])
+
+    label = "PRs" if a.unit == "pr" else "commits"
+    for h in hits:
+        print(f"::warning file={h['file']},line={h['line']}::Churn hotspot — "
+              f"this region has been rewritten {h['depth']}x "
+              f"({len(h['units'])} {label}, {len(h['authors'])} author{'s' if len(h['authors']) > 1 else ''}). "
+              f"Review here first.")
+
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    lines = ["## Churn advisory", ""]
+    if hits:
+        lines += [f"This PR edits **{len(hits)}** region(s) that have already been "
+                  f"rewritten {a.min_depth}x or more.", "",
+                  "| Depth | Location | Spread |", "|---|---|---|"]
+        for h in hits[:20]:
+            lines.append(f"| {h['depth']}x | `{h['file']}:{h['line']}` | "
+                         f"{len(h['units'])} {label}, {len(h['authors'])} author{'s' if len(h['authors']) > 1 else ''} |")
+        if len(hits) > 20:
+            lines.append(f"\n… {len(hits) - 20} more.")
+        lines += ["", "Rewrite depth is per-line: how many times *that spot* has "
+                  "been replaced, not how often the file changed. Deep regions are "
+                  "where re-reviews and regressions cluster — start the review there."]
+    else:
+        lines.append(f"No edited region has been rewritten {a.min_depth}x or more. "
+                     "Review in file order.")
+    body = "\n".join(lines)
+    if summary:
+        with open(summary, "a") as fh:
+            fh.write(body + "\n")
+    print("\n" + body)
+
+    if a.json_out:
+        with open(a.json_out, "w") as fh:
+            json.dump(hits, fh, indent=2)
+
+    if a.fail_at and any(h["depth"] >= a.fail_at for h in hits):
+        print(f"::error::PR edits a region rewritten {a.fail_at}x or more; "
+              f"split it out or get a second reviewer.")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

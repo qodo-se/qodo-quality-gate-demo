@@ -1,0 +1,39 @@
+name: churn-advisory
+
+on:
+  pull_request:
+    branches: [main]
+
+# Deliberately a SEPARATE workflow from quality-gate.yml. That job name is wired
+# into branch protection as a required check; adding steps to it risks the gate.
+# This one is advisory -- it routes reviewer attention, it does not block merges.
+jobs:
+  churn:
+    name: Churn Advisory
+    runs-on: ubuntu-latest
+    steps:
+      # fetch-depth: 0 is required. The rewrite-depth counter replays every diff
+      # from the first commit forward; a shallow clone silently reports depth 1
+      # everywhere and the check becomes a no-op that still passes.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Advisory by default: annotates the hot lines and writes a job summary,
+      # exit 0. Add --fail-at 6 to make a very deep region a blocking condition
+      # (and then add "Churn Advisory" to branch protection).
+      - name: Map rewrite depth against this diff
+        run: |
+          python3 .qodo/ci/churn_gate.py \
+            --base "origin/${{ github.base_ref }}" \
+            --head "${{ github.event.pull_request.head.sha }}" \
+            --min-depth 3 \
+            --json churn-hits.json
+
+      - name: Upload churn hits
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: churn-hits
+          path: churn-hits.json
+          if-no-files-found: ignore
