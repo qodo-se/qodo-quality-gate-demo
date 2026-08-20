@@ -24,8 +24,11 @@ import re
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import churn_map as cm  # noqa: E402
+# Plain import, no sys.path surgery: Python already puts this script's own
+# directory at sys.path[0]. Mutating the module search path at runtime is what
+# FTFY-PKGLOAD-01 (CWE-426/427) exists to catch -- the gate flagged this file
+# for it, correctly.
+import churn_map as cm
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
