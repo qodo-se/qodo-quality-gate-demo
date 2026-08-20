@@ -12,6 +12,9 @@ Units:
   --unit commit  depth increments per commit          (default)
   --unit pr      depth increments per PR              (rewritten across N PRs)
 
+--unit pr needs the branch commits behind each merge; if git cannot list them
+the PR is skipped with a message on stderr rather than counted incompletely.
+
 Usage:
   churn-map.py <repo> [--since 90.days] [--unit pr] [--min-depth 3]
                [--top 20] [--path 'src/**'] [--json out.json]
@@ -70,14 +73,21 @@ def pr_map(repo: str, rev: str = "HEAD") -> dict[str, str]:
         if not m:
             continue
         parts = shas.split()
-        if len(parts) < 3:  # merge sha + 2 parents
+        if len(parts) < 3:  # need the commit itself plus both parents
             continue
         merge, first, second = parts[0], parts[1], parts[2]
         pr = m.group(1)
         mapping[merge] = pr
         rng = subprocess.run(
-            ["git", "-C", repo, "rev-list", f"{first}..{second}"],
+            ["git", "-C", repo, "rev-list", "..".join((first, second))],
             capture_output=True, text=True)
+        if rng.returncode != 0:
+            # Swallowing this would drop every commit on that PR's branch, and
+            # each dropped commit is then attributed to its own pseudo-unit --
+            # which inflates depth. Report the gap instead of guessing.
+            print("churn_map: cannot list commits for PR", pr, "--",
+                  rng.stderr.strip() or "unknown git error", file=sys.stderr)
+            continue
         for sha in rng.stdout.split():
             mapping.setdefault(sha, pr)
     return mapping
@@ -164,11 +174,13 @@ def walk(repo: str, since: str | None, paths: list[str], unit: str,
         bump = 0 if (unit_id in removed_owners) else 1
         new_depth = base + bump if old_len else 1
 
-        del depth[cur_file][idx:idx + old_len]
-        del owners[cur_file][idx:idx + old_len]
-        for k in range(new_len):
-            depth[cur_file].insert(idx + k, new_depth)
-            owners[cur_file].insert(idx + k, removed_owners | {unit_id})
+        # Slice assignment rather than a per-line loop: one splice swaps the
+        # removed span for the rewritten one. Each new line gets its own owner
+        # set -- sharing a single set object would make a later update to one
+        # line silently apply to all of them.
+        depth[cur_file][idx:idx + old_len] = [new_depth] * new_len
+        owners[cur_file][idx:idx + old_len] = [
+            set(removed_owners) | {unit_id} for _ in range(new_len)]
 
         if old_len and new_len == 0 and idx < len(depth[cur_file]):
             # pure deletion: the survivors next door absorbed a rewrite

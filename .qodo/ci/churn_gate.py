@@ -25,12 +25,15 @@ import subprocess
 import sys
 
 # Plain import, no sys.path surgery: Python already puts this script's own
-# directory at sys.path[0]. Mutating the module search path at runtime is what
-# FTFY-PKGLOAD-01 (CWE-426/427) exists to catch -- the gate flagged this file
-# for it, correctly.
+# directory at sys.path[0]. Mutating the module search path at runtime is the
+# dynamic-module-load pattern the quality gate rejects, and it flagged this file
+# for it -- correctly.
 import churn_map as cm
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+# Lets the workflow find and replace its own previous comment instead of
+# stacking a new one on every push.
+MARKER = "<!-- churn-advisory -->"
 
 
 def diff_ranges(repo: str, base: str, head: str) -> dict[str, list[tuple]]:
@@ -80,12 +83,25 @@ def main() -> None:
     ap.add_argument("--since", default=None)
     ap.add_argument("--unit", choices=["commit", "pr"], default="commit")
     ap.add_argument("--json", dest="json_out", default=None)
+    ap.add_argument("--markdown", dest="markdown_out", default=None,
+                    help="write the report body for a sticky PR comment")
     a = ap.parse_args()
 
     repo = os.path.abspath(a.repo)
+    # A missing base ref must be loud. Falling back to the literal --base string
+    # would either crash later with an unhelpful error or, worse, silently
+    # measure churn against an unintended revision and report a clean PR.
     mb = subprocess.run(["git", "-C", repo, "merge-base", a.base, a.head],
                         capture_output=True, text=True)
-    base_sha = mb.stdout.strip() or a.base
+    if mb.returncode != 0 or not mb.stdout.strip():
+        print("churn_gate: no common ancestor for base", a.base, "and head",
+              a.head, "--", mb.stderr.strip() or "git returned nothing",
+              file=sys.stderr)
+        print("hint: in CI the base branch is usually just not fetched; "
+              "actions/checkout needs fetch-depth: 0 and an explicit fetch of "
+              "the base ref.", file=sys.stderr)
+        sys.exit(2)
+    base_sha = mb.stdout.strip()
 
     files, meta = cm.walk(repo, a.since, [], a.unit, 1500, rev=base_sha)
     touched = diff_ranges(repo, base_sha, a.head)
@@ -154,6 +170,14 @@ def main() -> None:
         with open(summary, "a") as fh:
             fh.write(body + "\n")
     print("\n" + body)
+
+    # Annotations live under the Checks tab and a green check reads as "found
+    # nothing", so the reviewer never sees them. Write the body out for the
+    # workflow to post as a sticky PR comment -- the Conversation tab is where
+    # the reviewer actually is.
+    if a.markdown_out:
+        with open(a.markdown_out, "w") as fh:
+            fh.write(MARKER + "\n" + body + "\n")
 
     if a.json_out:
         with open(a.json_out, "w") as fh:
