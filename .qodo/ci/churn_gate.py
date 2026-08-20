@@ -92,16 +92,28 @@ def main() -> None:
         rows = files.get(f)
         if not rows:
             continue  # new file: nothing has been rewritten yet
-        hot = cm.regions(rows, a.min_depth)
         for b_start, b_end, h_start in hunks:
-            for r_start, r_end, depth, units in hot:
-                if b_start <= r_end and r_start <= b_end:
-                    hits.append({
-                        "file": f, "line": h_start, "depth": depth,
-                        "base_region": f"{r_start}-{r_end}",
-                        "units": sorted(units),
-                        "authors": sorted(meta[f]["authors"]),
-                    })
+            # Depth must be measured on the lines this hunk actually replaces --
+            # NOT on the enclosing high-churn run. Taking the run's max lets one
+            # deep line 20 rows away inflate a quiet edit into a hotspot.
+            lo = max(0, b_start - 2)          # -2: probe the seam for insertions
+            hi = min(len(rows), b_end + 1)
+            window = rows[lo:hi]
+            if not window:
+                continue
+            depth = max(d for d, _ in window)
+            if depth < a.min_depth:
+                continue
+            units: set = set()
+            for d, o in window:
+                if d == depth:
+                    units |= o
+            hits.append({
+                "file": f, "line": h_start, "depth": depth,
+                "base_region": f"{lo + 1}-{hi}",
+                "units": sorted(units),
+                "authors": sorted(meta[f]["authors"]),
+            })
     # keep the deepest hit per (file, line)
     dedup: dict[tuple, dict] = {}
     for h in hits:

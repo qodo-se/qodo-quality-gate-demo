@@ -45,6 +45,7 @@ running both.
 |---|---|---|
 | Quality Gate | required **status check** | `--error` -> non-zero exit -> check fails -> branch protection |
 | Code Review | **REQUEST_CHANGES review** | `merge_automation` -> `rule_compliance` matches a platform rule id -> review vote -> branch protection |
+| Churn Advisory | **annotations, no vote** | rewrite-depth map -> `::warning` per hot line -> reviewer reads there first |
 
 Code Review's half needs a **platform rule with a stable int id**. LLM-derived
 findings arrive with no rule id, are not matchable by `rule_compliance`, and post
