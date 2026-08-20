@@ -48,26 +48,20 @@ jobs:
             --json churn-hits.json \
             --markdown churn-comment.md
 
-      # Annotations live under the Checks tab, so a green check reads as "found
-      # nothing" to a reviewer on the Conversation tab. Post the report there,
-      # replacing the previous one instead of stacking a comment per push.
-      - name: Post or update the churn comment
+      # Reviewers read one comment on a PR -- the findings comment. Annotations
+      # sit behind a green check and a second bot comment gets skipped, so the
+      # advisory is appended to Qodo's review comment itself. Waits for the
+      # review to land, then re-checks in case Qodo rewrote it; falls back to a
+      # standalone comment rather than losing the advisory entirely.
+      - name: Attach the advisory to the findings comment
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
         run: |
-          existing=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
-            --jq '[.[] | select(.body | contains("<!-- churn-advisory -->")) | .id] | first // empty')
-          if [ -n "$existing" ]; then
-            gh api -X PATCH "repos/$REPO/issues/comments/$existing" \
-              -F body=@churn-comment.md >/dev/null
-            echo "updated comment $existing"
-          else
-            gh api -X POST "repos/$REPO/issues/$PR/comments" \
-              -F body=@churn-comment.md >/dev/null
-            echo "created a new churn comment"
-          fi
+          python3 .qodo/ci/churn_comment.py \
+            --repo "${{ github.repository }}" \
+            --pr "${{ github.event.pull_request.number }}" \
+            --body-file churn-comment.md \
+            --wait 300 --recheck 120
 
       - name: Upload churn hits
         if: always()

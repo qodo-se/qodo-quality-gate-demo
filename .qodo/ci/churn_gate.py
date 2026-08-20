@@ -31,9 +31,11 @@ import sys
 import churn_map as cm
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-# Lets the workflow find and replace its own previous comment instead of
-# stacking a new one on every push.
+# Delimiters so churn_comment.py can find and replace its own previous section
+# instead of stacking one per push -- whether that section sits in a standalone
+# comment or inside Qodo's findings comment.
 MARKER = "<!-- churn-advisory -->"
+END_MARKER = "<!-- /churn-advisory -->"
 
 
 def diff_ranges(repo: str, base: str, head: str) -> dict[str, list[tuple]]:
@@ -177,7 +179,7 @@ def main() -> None:
     # the reviewer actually is.
     if a.markdown_out:
         with open(a.markdown_out, "w") as fh:
-            fh.write(MARKER + "\n" + body + "\n")
+            fh.write(MARKER + "\n" + body + "\n" + END_MARKER + "\n")
 
     if a.json_out:
         with open(a.json_out, "w") as fh:
