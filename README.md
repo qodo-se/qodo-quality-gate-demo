@@ -29,7 +29,8 @@ Each PR is blocked by a *different* surface, and the clean one passes both.
 **PR 2 is the one that matters.** The Quality Gate passes it with zero findings and
 is *correct* to: there is no banned API and no dangerous literal, only an absent
 authorization check. A pattern matcher cannot express "this function was supposed
-to verify ownership." Code Review catches it.
+to verify ownership" -- that judgement needs a reviewer with intent. Code Review
+catches it.
 
 **PR 1 is the inverse.** The Quality Gate decides it mechanically and identically
 on every run -- the property an auditor wants as evidence. Code Review may well
@@ -44,6 +45,7 @@ running both.
 |---|---|---|
 | Quality Gate | required **status check** | `--error` -> non-zero exit -> check fails -> branch protection |
 | Code Review | **REQUEST_CHANGES review** | `merge_automation` -> `rule_compliance` matches a platform rule id -> review vote -> branch protection |
+| Churn Advisory | **annotations, no vote** | rewrite-depth map -> `::warning` per hot line -> reviewer reads there first |
 
 Code Review's half needs a **platform rule with a stable int id**. LLM-derived
 findings arrive with no rule id, are not matchable by `rule_compliance`, and post

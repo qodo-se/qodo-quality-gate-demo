@@ -1,0 +1,72 @@
+name: churn-advisory
+
+on:
+  pull_request:
+    branches: [main]
+
+# Least privilege, declared here rather than inherited from the org default:
+# read the code, write one PR comment, nothing else.
+permissions:
+  contents: read
+  pull-requests: write
+
+# Deliberately a SEPARATE workflow from quality-gate.yml. That job name is wired
+# into branch protection as a required check; adding steps to it risks the gate.
+# This one is advisory -- it routes reviewer attention, it does not block merges.
+jobs:
+  churn:
+    name: Churn Advisory
+    runs-on: ubuntu-latest
+    steps:
+      # fetch-depth: 0 is required. The rewrite-depth counter replays every diff
+      # from the first commit forward; a shallow clone silently reports depth 1
+      # everywhere and the check becomes a no-op that still passes.
+      # Actions are pinned to commit SHAs -- a moved tag would otherwise change
+      # what runs here without any change to this file.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # checkout gives us the PR head; the base branch is not guaranteed to be
+      # present as a local ref. churn_gate exits 2 rather than measuring against
+      # the wrong revision, so fetch it explicitly.
+      - name: Ensure the base ref is present
+        run: |
+          git fetch --no-tags --quiet origin \
+            "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+          git rev-parse --verify "origin/${{ github.base_ref }}" >/dev/null
+
+      # Advisory by default: annotates the hot lines, writes a job summary and a
+      # PR comment, exit 0. Add --fail-at 6 to make a very deep region blocking
+      # (and then add "Churn Advisory" to branch protection).
+      - name: Map rewrite depth against this diff
+        run: |
+          python3 .qodo/ci/churn_gate.py \
+            --base "origin/${{ github.base_ref }}" \
+            --head "${{ github.event.pull_request.head.sha }}" \
+            --min-depth 3 \
+            --json churn-hits.json \
+            --markdown churn-comment.md
+
+      # Reviewers read one comment on a PR -- the findings comment. Annotations
+      # sit behind a green check and a second bot comment gets skipped, so the
+      # advisory is appended to Qodo's review comment itself. Waits for the
+      # review to land, then re-checks in case Qodo rewrote it; falls back to a
+      # standalone comment rather than losing the advisory entirely.
+      - name: Attach the advisory to the findings comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .qodo/ci/churn_comment.py \
+            --repo "${{ github.repository }}" \
+            --pr "${{ github.event.pull_request.number }}" \
+            --body-file churn-comment.md \
+            --wait 300 --watch 600 --stable 180
+
+      - name: Upload churn hits
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: churn-hits
+          path: churn-hits.json
+          if-no-files-found: ignore
