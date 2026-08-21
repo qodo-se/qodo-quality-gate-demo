@@ -61,7 +61,7 @@ jobs:
             --repo "${{ github.repository }}" \
             --pr "${{ github.event.pull_request.number }}" \
             --body-file churn-comment.md \
-            --wait 300 --recheck 120
+            --wait 300 --watch 600 --stable 180
 
       - name: Upload churn hits
         if: always()

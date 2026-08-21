@@ -116,8 +116,12 @@ def main() -> None:
     ap.add_argument("--body-file", required=True)
     ap.add_argument("--wait", type=int, default=300,
                     help="seconds to wait for the Qodo review to be posted")
-    ap.add_argument("--recheck", type=int, default=120,
-                    help="seconds to wait before confirming it survived")
+    ap.add_argument("--watch", type=int, default=600,
+                    help="seconds to keep re-applying after a Qodo rewrite")
+    ap.add_argument("--stable", type=int, default=180,
+                    help="stop once the section has survived this long")
+    ap.add_argument("--interval", type=int, default=30,
+                    help="seconds between checks while watching")
     ap.add_argument("--tmp", default="churn-comment-payload.md")
     a = ap.parse_args()
 
@@ -146,15 +150,28 @@ def main() -> None:
 
     print("churn_comment: appended to the findings comment", flush=True)
 
-    if a.recheck > 0:
-        # Qodo rewrites its comment when it re-reviews, which drops the section.
-        time.sleep(a.recheck)
+    # Qodo rewrites its comment every time it re-reviews, which drops the
+    # section. A single re-check is not enough: on this repo the review was
+    # rewritten again 70s after the first re-apply. Keep watching until the
+    # section has survived --stable seconds, or --watch runs out.
+    watch_until = time.monotonic() + a.watch
+    survived_since = time.monotonic()
+    while time.monotonic() < watch_until:
+        time.sleep(a.interval)
         review = find_review_comment(a.repo, a.pr)
-        if review and MARKER not in (review.get("body") or ""):
-            print("churn_comment: section was overwritten, re-applying")
-            apply_to_review(a.repo, a.pr, section, a.tmp)
-        else:
-            print("churn_comment: section still present after recheck")
+        if review is None:
+            continue
+        if MARKER in (review.get("body") or ""):
+            if time.monotonic() - survived_since >= a.stable:
+                print("churn_comment: section stable, done")
+                return
+            continue
+        print("churn_comment: section was overwritten, re-applying", flush=True)
+        apply_to_review(a.repo, a.pr, section, a.tmp)
+        survived_since = time.monotonic()
+
+    print("churn_comment: watch window ended; a later re-review can still drop "
+          "the section until the next push re-applies it")
 
 
 if __name__ == "__main__":
