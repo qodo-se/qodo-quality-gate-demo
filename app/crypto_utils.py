@@ -1,5 +1,6 @@
 """Password hashing. Baseline is deliberately correct."""
 import hashlib
+import hmac
 import os
 
 _ITERATIONS = 600_000
@@ -15,4 +16,4 @@ def hash_password(password: str, salt: bytes | None = None) -> tuple[bytes, byte
 
 def verify_password(password: str, digest: bytes, salt: bytes) -> bool:
     candidate, _ = hash_password(password, salt)
-    return hashlib.compare_digest(candidate, digest)
+    return hmac.compare_digest(candidate, digest)
