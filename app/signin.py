@@ -2,7 +2,8 @@
 
 The store keeps one record per user: the derived digest, the salt used to derive it,
 and the number of consecutive failures since the last success. A successful check
-returns a session handle the API layer puts in a cookie.
+returns a session handle the API layer puts in a cookie, and clears the counter so a
+user who eventually gets their password right is not punished for the earlier misses.
 """
 import hashlib
 import os
